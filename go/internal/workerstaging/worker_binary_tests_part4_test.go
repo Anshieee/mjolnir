@@ -658,6 +658,56 @@ func TestClaudeProviderSwitchesControlKeychainStagingAndOauth(t *testing.T) {
 	}
 }
 
+// #2706: a Claude profile on Bedrock, Vertex AI or Foundry uses no Claude
+// login or setup token, so a session must receive neither.
+func TestClaudeProviderProfilesStageNeitherLoginNorSetupToken(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"leftover-access","refreshToken":"leftover-refresh","expiresAt":4102444800000}}`))
+	writeFixture(t, filepath.Join(home, "settings.json"), []byte(`{}`))
+	tokenPath := filepath.Join(t.TempDir(), "claude-oauth-token")
+	if err := core.WriteClaudeOauthToken(tokenPath, []byte("sk-ant-oat01-stored")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []core.SshHostOs{core.SshHostOsPosix, core.SshHostOsWindows} {
+		for _, provider := range []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+			profile.Environment = core.EnvironmentFromMap(map[string]string{provider: "1"})
+			staged := t.TempDir()
+			if err := StageProfileForTarget(&profile, core.SkillSources{}, staged, target); err != nil {
+				t.Fatal(err)
+			}
+			if fixtureExists(filepath.Join(staged, ".credentials.json")) {
+				t.Fatalf("%s on %v staged a leftover Claude login", provider, target)
+			}
+			if !fixtureExists(filepath.Join(staged, "settings.json")) {
+				t.Fatalf("%s on %v did not stage the rest of the profile", provider, target)
+			}
+			environment := maps.Clone(profile.Environment.Resolved(target))
+			if ApplyClaudeSetupTokenForTarget(environment, profile.Kind, tokenPath, target) {
+				t.Fatalf("%s on %v applied the setup token", provider, target)
+			}
+			if _, ok := environment[core.ClaudeOauthTokenEnv]; ok {
+				t.Fatalf("%s on %v environment has %s", provider, target, core.ClaudeOauthTokenEnv)
+			}
+		}
+	}
+
+	native := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	staged := t.TempDir()
+	if err := StageProfileForTarget(&native, core.SkillSources{}, staged, core.SshHostOsPosix); err != nil {
+		t.Fatal(err)
+	}
+	login := readFixture(t, filepath.Join(staged, ".credentials.json"))
+	if !strings.Contains(login, "leftover-access") || strings.Contains(login, "leftover-refresh") {
+		t.Fatalf("native login was not staged without its refresh token: %s", login)
+	}
+	environment := map[string]string{}
+	if !ApplyClaudeSetupTokenForTarget(environment, native.Kind, tokenPath, core.SshHostOsPosix) || environment[core.ClaudeOauthTokenEnv] != "sk-ant-oat01-stored" {
+		t.Fatalf("native profile did not receive its setup token: %v", environment)
+	}
+}
+
 // Hard-won: #1385: selecting AWS_PROFILE did not provision credentials into isolated workers.
 func TestABedrockCodexLaunchPassesAWSSettingsToEveryTarget(t *testing.T) {
 	home := t.TempDir()

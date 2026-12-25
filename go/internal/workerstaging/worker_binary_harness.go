@@ -287,17 +287,37 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 // StageProfile stages the selected profile with user instructions and skills.
 // Use StageProfileWithCatalog when the harness needs its model catalog.
 func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, destination string) error {
+	return StageProfileForTarget(profile, skillSources, destination, core.ThisMachineOS())
+}
+
+// claudeUsesStagedLogin reports whether a Claude session on target uses the
+// profile's native login instead of an environment provider or token.
+func claudeUsesStagedLogin(profile *core.HarnessProfile, target core.SshHostOs) bool {
+	if !profile.AuthSchemeForTarget(nil, target).UsesNativeLoginFile() {
+		return false
+	}
+	_, environmentAuth := core.ClaudeEnvironmentAuthFromForTarget(profile.Environment.Resolved(target), target)
+	return !environmentAuth
+}
+
+// StageProfileForTarget stages the selected profile for a harness on target.
+// A Claude profile stages its login file only when the session uses it there.
+func StageProfileForTarget(profile *core.HarnessProfile, skillSources core.SkillSources, destination string, target core.SshHostOs) error {
 	harness := profile.Kind
 	source := profile.Home
 	if err := os.MkdirAll(destination, 0o777); err != nil {
 		return rustIOError(err)
 	}
 	allowlist := profileConfigurationEntries(harness)
+	stagesClaudeLogin := harness != core.HarnessKindClaude || claudeUsesStagedLogin(profile, target)
 	// Copy independent entries concurrently, especially large plugin trees.
 	failures := make([]error, len(allowlist))
 	var group sync.WaitGroup
 	for index, entry := range allowlist {
 		if entry.kind == layeredSkills {
+			continue
+		}
+		if entry.path == harness.CredentialFileName() && !stagesClaudeLogin {
 			continue
 		}
 		group.Go(func() {
@@ -450,7 +470,7 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
 func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, target core.SshHostOs, fetch CatalogFetch, cache CatalogCache) error {
-	if err := StageProfile(profile, skillSources, destination); err != nil {
+	if err := StageProfileForTarget(profile, skillSources, destination, target); err != nil {
 		return err
 	}
 	return StageCodexCatalog(profileID, profile, destination, target, fetch, cache)

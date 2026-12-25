@@ -42,6 +42,11 @@ func ApplyClaudeSetupTokenForTarget(environment map[string]string, kind core.Har
 		return true
 	}
 	core.RemoveEnvironmentForTarget(environment, core.ClaudeOauthTokenEnv, target)
+	if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(environment, target); ok && auth.Kind != core.ClaudeEnvironmentAuthToken {
+		// The profile selects Bedrock, Vertex AI or Foundry, which runs
+		// ahead of any Claude login or setup token.
+		return false
+	}
 	token, ok, err := core.ReadClaudeOauthToken(tokenPath)
 	if err != nil {
 		// A stored token Hel cannot read is worth reporting, but the session
